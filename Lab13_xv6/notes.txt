@@ -1,0 +1,71 @@
+Lab 13 (xv6) - Semaphores in Your Own Kernel
+
+Environment: fresh upstream xv6-riscv (f780d78) + the small programs of Labs 2, 4 and 6, QEMU with 3 CPUs,
+on my Linux laptop. The complete modified tree is in ~/xv6-lab13. In this folder: sem.patch (the complete
+diff: syscall.h, user.h, usys.pl, syscall.c, Makefile, kernel/sem.c, user/semtest.c, user/mix.c), plus copies of sem.c,
+semtest.c, mix.c and the Makefile. Calls 24, 25, 26 (22 = sync). This tree was built WITHOUT trace (trace is Lab 10, a separate tree),
+which the sheet allows: place 23 is simply empty.
+The optional sem_trydown was not done.
+
+Check 1 (user side only, the kernel does not know the calls):
+$ semtest
+3 semtest: unknown sys call 24
+4 semtest: unknown sys call 25
+child: I ran after the parent
+parent: done, I let the child go
+(the run goes on: the ping and pong lines come mixed with more "unknown sys call" lines, and the last line is "semtest: OK"; the whole run is in Figure 1.1 of the report)
+
+Check 2 (with kernel/sem.c):
+$ semtest
+parent: done, I let the child go
+child: I ran after the parent
+ping 1
+  pong 1
+ping 2
+  pong 2
+ping 3
+  pong 3
+semtest: OK
+
+mix without the lock (one run, complete; the letters mix differently in each run):
+$ mix
+AAAAAAAAAAAbAAAAAAAAAAAAAAAAAAA
+AAAAAAbbbbbbbbbbbbbbbbbbbbbbbAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAbbbbbb
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+bbbbbbbbAAbbbbbbbbbbbbbbbbbbbbbb
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+bbbbbbbbbbbbb
+bAAAAAbAAAAAbAbAbAbAbAbAbAbbbbbbbb
+AAAAAAAAAAAAA
+
+mix with the lock (complete): every line stays whole, the five lines of A first and then the five lines of b.
+
+$ mix lock
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+AAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+Observe
+1. One line is 31 characters (30 letters + newline), and mix writes one letter per write() system call, so one line
+   costs 31 system calls. With 3 CPUs the two processes run at the same time, and the kernel can switch or run the
+   other process between any two of those calls, so the letters of the two lines interleave on the console.
+2. sem_down(3); before the loop that writes the letters, and sem_up(3); after it (the `if (uselock) sem_down(3);` and
+   `if (uselock) sem_up(3);` lines of lines()). Semaphore 3 starts at 1, so only one process at a time is between them.
+3. Because of wakeup: sem_up wakes everybody who sleeps on the semaphore, but only one of them can take the unit. Another
+   process may call sem_down (and take the 1) between the wakeup and the moment our process gets the spinlock back, so
+   the value can be 0 again. (Also kill/other wakeups on the same address.) The loop re-checks the value; with "if" the
+   process would continue with value 0 and make it negative (take a unit that does not exist).
+4. If it slept holding the spinlock, nobody could ever get the lock to call sem_up (sem_up needs s->lock to add 1),
+   so the sleeper would never be woken up: a deadlock. On top of that, a CPU that holds a spinlock must not sleep
+   (interrupts are off while a spinlock is held, and another CPU would spin on the lock forever). This is why
+   sleep_prepare(s) is called under the lock, then the lock is released, and only then sleep() runs; if sem_up came
+   in between, the registered wake-up makes sleep() return at once, so the wakeup is never lost.
