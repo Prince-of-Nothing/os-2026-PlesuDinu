@@ -1,0 +1,61 @@
+Lab 14 - Backtrace and a Periodic Alarm
+
+Environment: fresh upstream xv6-riscv (f780d78) + the small programs of Labs 2, 4 and 6, QEMU, my Linux laptop.
+The complete modified tree is in ~/xv6-lab14. alarm.patch is the complete diff (riscv.h r_fp, defs.h, printk.c backtrace,
+sysproc.c sys_sigalarm/sys_sigreturn and the backtrace() call in sys_pause, proc.h/proc.c alarm fields, trap.c, syscall.*,
+user.h, usys.pl, Makefile, user/bttest.c, user/alarmtest.c).
+Differences from the sheet because this xv6 is newer: the kernel print is printk() in kernel/printk.c (not printf.c) and
+the sleep system call is sys_pause() (not sys_sleep()). The sheet does not include the source of bttest and alarmtest, so I
+wrote them (alarmtest follows the structure of the MIT 6.1810 traps tests: test0 handler is called, test1 called repeatedly and
+the registers are restored, test2 no re-entry). The numbers of the new calls are 23 (sigalarm) and 24 (sigreturn).
+
+Part 1 - backtrace, real output:
+$ bttest
+backtrace:
+0x0000000080002a90
+0x000000008000295a
+0x000000008000268a
+
+Part 2 - alarm, real output:
+$ alarmtest
+alarmtest starting
+test0 start
+...............................alarm!
+test0 passed
+test1 start
+...alarm!
+..alarm!
+..alarm!
+..alarm!
+..alarm!
+..alarm!
+...alarm!
+..alarm!
+..alarm!
+..alarm!
+test1 passed
+test2 start
+...................................alarm!
+test2 passed
+(The number of dots and the places of the "alarm!" lines differ from the sheet's example: they depend on the speed of the
+emulated machine and on the timing; test1 prints 10 "alarm!" lines in all.)
+
+Observe
+
+Part 1: backtrace prints 3 addresses. They are return addresses of the active kernel call chain; riscv64-elf-addr2line on
+kernel/kernel gives:
+  0x80002a90 -> sys_pause   (kernel/sysproc.c:77, just after the call to backtrace())
+  0x8000295a -> syscall     (kernel/syscall.c:150, just after the call to syscalls[num]())
+  0x8000268a -> usertrap    (kernel/trap.c:81, just after the call to syscall())
+So each address points to the instruction after a call, inside the CALLER: sys_pause was called by syscall, and syscall by
+usertrap; the chain stops there because the walk ends when the frame pointer leaves the kernel stack page (fp >= PGROUNDUP(fp)).
+(The first address, backtrace's own return address, is the place in sys_pause where it was called from.)
+
+Part 2: sigreturn must restore the saved registers because the timer interrupt can arrive between ANY two instructions
+of the main program. When the kernel redirects the program to the handler (epc = handler), the handler is ordinary C code that
+uses registers (a0..a7, t0..t6, s0..s11, ra, sp...) as it likes. If sigreturn did not copy the saved trapframe back, the main
+program would resume at the right instruction (epc) but with the handler's register values: its loop counter i, the pointer to j,
+the return address ra and the stack pointer sp would be wrong, so it would compute garbage or crash. test1 checks exactly this
+(i must equal j after the loop). sys_sigreturn also returns the restored a0 (otherwise the syscall return value, which is written
+into a0, would overwrite the restored a0). The alarm_running flag is cleared there too, so the next alarm can fire (and the
+handler cannot be re-entered while it runs: test2).
