@@ -1,0 +1,47 @@
+Lab 18 - A User-Level Thread Switch
+
+Environment: fresh upstream xv6-riscv (f780d78) + the small programs of Labs 2, 4 and 6, QEMU, my Linux laptop. No kernel change.
+The complete tree is in ~/xv6-lab18. In this folder: uthread.c,
+uthread_switch.S, the Makefile (with _uthread in UPROGS and the extra rule for $U/_uthread) and uthread.patch.
+Remark: in this xv6 the user programs are built by "make fs.img" (plain "make" builds only the kernel).
+
+Real output of "uthread" (307 lines of output; the first and the last lines):
+$ uthread
+thread_a started
+thread_b started
+thread_c started
+thread_c 0
+thread_a 0
+thread_b 0
+thread_c 1
+thread_a 1
+thread_b 1
+... (the counts 2 to 98 follow the same pattern, 307 lines of output in all)
+thread_c 99
+thread_a 99
+thread_b 99
+thread_c: exit after 100
+thread_a: exit after 100
+thread_b: exit after 100
+thread_schedule: no runnable threads
+(identical to the sheet. Why c prints first: the threads start in the order a, b, c; a and b see that not everybody has started and yield, so c is the first thread that finds all three "started" flags set; after that the round-robin order is a, b, c, ...)
+
+What I filled in:
+ - struct context: ra, sp, s0..s11 (14 x uint64 = 112 bytes).
+ - thread_schedule: next_thread->state = RUNNING; old = current_thread; current_thread = next_thread;
+   thread_switch(&old->ctx, &next_thread->ctx).
+ - thread_create: t->ctx.ra = (uint64)func; t->ctx.sp = (uint64)t->stack + STACK_SIZE (the stack grows down, so sp starts at
+   the top).
+ - thread_b and thread_c: copies of thread_a (each waits for the other two started flags).
+ - uthread_switch.S: 14 "sd reg, 8*i(a0)" then 14 "ld reg, 8*i(a1)" and ret.
+
+Observe
+thread_switch saves in the old context (a0) and loads from the new context (a1) exactly the callee-saved registers of the RISC-V
+calling convention: ra, sp and s0..s11 (14 registers, 8 bytes each: offsets 0, 8, ..., 104). The caller-saved registers
+(a0-a7, t0-t6) need not be saved: thread_switch is an ordinary function call from C, so the compiler has already saved whatever
+it needs in them around the call. The loaded sp gives the thread its own stack, the s-registers give back its local values.
+ra is the register that makes execution continue in the other thread because the last instruction, "ret", is a jump to the address
+in ra. After the "ld ra, 0(a1)" the register no longer holds the return address of the old thread but the one saved in the new
+thread's context, so "ret" lands in the new thread: for a thread that had switched out before, just after its own call to
+thread_switch (inside thread_schedule, which then returns to thread_yield...), and for a brand-new thread, at the first
+instruction of func, because thread_create stored the function address in ra.
